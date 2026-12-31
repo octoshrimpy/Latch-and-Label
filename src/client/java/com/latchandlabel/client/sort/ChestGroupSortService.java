@@ -1,6 +1,7 @@
 package com.latchandlabel.client.sort;
 
 import com.latchandlabel.client.McCompat;
+import com.latchandlabel.client.transfer.SilentContainer;
 import com.latchandlabel.client.LatchLabelClientState;
 import com.latchandlabel.client.config.SortSettings;
 import com.latchandlabel.client.find.ContainerObserver;
@@ -12,7 +13,6 @@ import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.platform.Window;
 import net.fabricmc.fabric.api.event.player.UseBlockCallback;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -274,7 +274,7 @@ public final class ChestGroupSortService {
 
     /** Begins sorting the touching same-category group that {@code clickedChest} belongs to. */
     public static void start(Minecraft client, ChestKey clickedChest, String categoryId) {
-        if (active || client == null || client.player == null || client.level == null) {
+        if (active || SilentContainer.target() != null || client == null || client.player == null || client.level == null) {
             return;
         }
         List<ChestKey> group = touchingGroup(client.level, clickedChest, categoryId);
@@ -286,7 +286,7 @@ public final class ChestGroupSortService {
 
     /** Begins organizing an explicit group of untagged shulkers (no category, no player-inventory vacuum). */
     public static void startOrganize(Minecraft client, List<ChestKey> group) {
-        if (active || client == null || client.player == null || client.level == null || group.isEmpty()) {
+        if (active || SilentContainer.target() != null || client == null || client.player == null || client.level == null || group.isEmpty()) {
             return;
         }
         begin(client, null, new ArrayList<>(group), true);
@@ -352,7 +352,7 @@ public final class ChestGroupSortService {
         if (ready == Ready.FAILED) {
             // Chest unreachable (e.g. shulker blocked from opening) — drop it so its
             // capacity doesn't distort the plan, and tell the user it was skipped.
-            client.player.closeContainer();
+            SilentContainer.close(client);
             chests.remove(cursor);
             failedOpens++;
             openChest = null;
@@ -372,7 +372,7 @@ public final class ChestGroupSortService {
                 log("verify tidied {} merges={}", chest.pos().toShortString(), movedTotal - before);
             }
         }
-        client.player.closeContainer();
+        SilentContainer.close(client);
         openChest = null;
         cursor++;
         cooldown = OP_COOLDOWN_TICKS;
@@ -490,7 +490,7 @@ public final class ChestGroupSortService {
         }
         if (plan.needsBuffer()) {
             message(client, Component.translatable("latchlabel.sort.no_buffer"));
-            reset();
+            abort(client);
             return;
         }
         visitIndex = 0;
@@ -576,7 +576,7 @@ public final class ChestGroupSortService {
             // rather than corrupting the current visit indices. It must be dropped here: the
             // single-player READ reads straight from the server and would happily re-plan around it,
             // failing on the same chest every pass until the run gave up half-sorted.
-            client.player.closeContainer();
+            SilentContainer.close(client);
             failedOpens++;
             openChest = null;
             chests.remove(visit.chestIndex());
@@ -591,7 +591,7 @@ public final class ChestGroupSortService {
             log("mismatch {} {}", chest.pos().toShortString(), mismatch);
             client.player.sendSystemMessage(Component.translatable("latchlabel.sort.mismatch",
                     chest.pos().toShortString(), mismatch));
-            client.player.closeContainer();
+            SilentContainer.close(client);
             openChest = null;
             requestReplan(client);
             return;
@@ -617,7 +617,7 @@ public final class ChestGroupSortService {
 
         log("visited {} ({}/{}) now={} extraSlots={} ferried={}", chest.pos().toShortString(), visitIndex + 1,
                 plan.visits().size(), menuContents(menu), extraSlots(menu), ferried);
-        client.player.closeContainer();
+        SilentContainer.close(client);
         openChest = null;
         visitIndex++;
         cooldown = OP_COOLDOWN_TICKS;
@@ -655,7 +655,7 @@ public final class ChestGroupSortService {
         } else {
             log("arrange {} failed to open", chest.pos().toShortString());
         }
-        client.player.closeContainer();
+        SilentContainer.close(client);
         openChest = null;
         cursor++;
         cooldown = OP_COOLDOWN_TICKS;
@@ -1024,11 +1024,12 @@ public final class ChestGroupSortService {
             openTimeoutTicks = OPEN_TIMEOUT_TICKS;
             BlockPos pos = chest.pos();
             BlockHitResult hit = new BlockHitResult(Vec3.atCenterOf(pos), Direction.UP, pos, false);
+            SilentContainer.expect(client, chest);
             client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, hit);
             return Ready.WAITING;
         }
         boolean synced = ContainerObserver.lastContentsSyncMs() > openRequestedMs
-                && McCompat.getScreen(client) instanceof AbstractContainerScreen<?>;
+                && SilentContainer.isOpen(client);
         if (synced) {
             return Ready.READY;
         }
@@ -1121,7 +1122,7 @@ public final class ChestGroupSortService {
         log("finish moved={} replans={} failedOpens={} ferried={} planVisits={} visitIndex={}", movedTotal, replans,
                 failedOpens, ferried, plan == null ? -1 : plan.visits().size(), visitIndex);
         if (client.player != null) {
-            client.player.closeContainer();
+            SilentContainer.close(client);
             boolean unfinished = plan != null && visitIndex < plan.visits().size();
             boolean leftovers = (plan != null && !plan.complete()) || !ferried.isEmpty();
             Component msg;
@@ -1146,7 +1147,7 @@ public final class ChestGroupSortService {
 
     private static void abort(Minecraft client) {
         if (client != null && client.player != null) {
-            client.player.closeContainer();
+            SilentContainer.close(client);
         }
         reset();
     }
@@ -1171,6 +1172,8 @@ public final class ChestGroupSortService {
         serverReadAttempted = false;
         verifying = false;
         ferried.clear();
+        // Already closed on every normal path; this only forgets a target after a disconnect.
+        SilentContainer.close(null);
         cursor = 0;
         cooldown = 0;
         failedOpens = 0;

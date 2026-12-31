@@ -2,6 +2,7 @@ package com.latchandlabel.client.find;
 
 import com.latchandlabel.client.McCompat;
 import com.latchandlabel.client.LatchLabelClientState;
+import com.latchandlabel.client.transfer.SilentContainer;
 import com.latchandlabel.client.model.ChestKey;
 import com.latchandlabel.client.tagging.ContainerScreenContextResolver;
 import net.minecraft.client.Minecraft;
@@ -49,11 +50,15 @@ public final class ContainerObserver {
         }
         lastContentsSyncMs = System.currentTimeMillis();
 
+        // A bot-opened container has no screen; it knows which chest it is opening.
+        ChestKey silent = SilentContainer.target();
         Screen screen = McCompat.getScreen(client);
-        if (screen == null) {
+        if (silent == null && screen == null) {
             return;
         }
-        Optional<ChestKey> key = ContainerScreenContextResolver.resolve(client, screen);
+        Optional<ChestKey> key = silent != null
+                ? Optional.of(silent)
+                : ContainerScreenContextResolver.resolve(client, screen);
         if (key.isEmpty()) {
             return;
         }

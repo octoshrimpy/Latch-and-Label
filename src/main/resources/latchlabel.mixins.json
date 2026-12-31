@@ -6,6 +6,7 @@
   "client": [
     "client.AbstractContainerMenuObservedContentsMixin",
     "client.ClientBlockEventStalenessMixin",
+    "client.ClientPacketListenerSilentOpenMixin",
     "client.HandledScreenSlotBackgroundLayerMixin",
     "client.HandledScreenBookAltClickMixin"
   ],

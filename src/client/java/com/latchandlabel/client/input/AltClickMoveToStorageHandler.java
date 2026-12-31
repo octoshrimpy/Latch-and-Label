@@ -1,6 +1,7 @@
 package com.latchandlabel.client.input;
 
 import com.latchandlabel.client.McCompat;
+import com.latchandlabel.client.transfer.SilentContainer;
 import com.latchandlabel.client.LatchLabelClientState;
 import com.latchandlabel.client.config.TransferSettings;
 import com.latchandlabel.client.find.ContainerObserver;
@@ -19,12 +20,12 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.player.LocalPlayer;
 import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.platform.Window;
 import net.minecraft.world.Container;
 import net.minecraft.world.entity.player.Input;
+import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.network.chat.Component;
@@ -60,7 +61,7 @@ public final class AltClickMoveToStorageHandler {
                 return InteractionResult.PASS;
             }
             boolean pullNonMatching = isShiftDown(client.getWindow());
-            if (pendingAutoMove != null) {
+            if (pendingAutoMove != null || SilentContainer.target() != null) {
                 return InteractionResult.FAIL;
             }
 
@@ -105,6 +106,7 @@ public final class AltClickMoveToStorageHandler {
             try {
                 openStorageForAutoMove(client, hitResultFor(target, direction), pullNonMatching);
             } catch (RuntimeException e) {
+                SilentContainer.close(client);
                 pendingAutoMove = null;
                 throw e;
             }
@@ -165,6 +167,7 @@ public final class AltClickMoveToStorageHandler {
     }
 
     private static void openStorageForAutoMove(Minecraft client, BlockHitResult hitResult, boolean wasShiftActivated) {
+        SilentContainer.expect(client, pendingAutoMove.target());
         if (!wasShiftActivated) {
             client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, hitResult);
             return;
@@ -216,12 +219,15 @@ public final class AltClickMoveToStorageHandler {
             return;
         }
         if (client == null || client.player == null) {
+            SilentContainer.close(client);
             pendingAutoMove = null;
             return;
         }
 
         PendingAutoMove current = pendingAutoMove;
         if (current.remainingTicks() <= 0) {
+            // A menu that opened but never synced has no screen for the player to close.
+            SilentContainer.close(client);
             // The chest never opened — too far for the server's reach check, or a blocked shulker.
             // Skip it and try the next one in the group rather than aborting the whole move.
             if (!current.queue().isEmpty()) {
@@ -238,16 +244,17 @@ public final class AltClickMoveToStorageHandler {
         // Wait for the freshly-opened menu to be synced from the server before clicking;
         // MC 26.x rejects container clicks carrying a stale stateId, which desyncs the move.
         boolean menuSynced = ContainerObserver.lastContentsSyncMs() > current.createdAtMs();
-        if (menuSynced && McCompat.getScreen(client) instanceof AbstractContainerScreen<?> screen) {
+        if (menuSynced && SilentContainer.isOpen(client)) {
+            AbstractContainerMenu menu = client.player.containerMenu;
             // Move by category against the open menu, not via the *ForCurrentScreen helpers: those
             // check the screen's chest against an expected key, and the screen's chest is resolved
             // from the crosshair — which still points at the punched chest while the group is walked.
             boolean pushing = current.operation() == AutoMoveOperation.PUSH_MATCHING_TO_STORAGE;
             int movedStacks = pushing
-                    ? ContainerTagButtonManager.moveMatchingFromPlayerToStorage(client, screen.getMenu(), current.categoryId())
-                    : ContainerTagButtonManager.moveNonMatchingFromStorageToPlayer(client, screen.getMenu(), current.categoryId());
+                    ? ContainerTagButtonManager.moveMatchingFromPlayerToStorage(client, menu, current.categoryId())
+                    : ContainerTagButtonManager.moveNonMatchingFromStorageToPlayer(client, menu, current.categoryId());
 
-            client.player.closeContainer();
+            SilentContainer.close(client);
             int movedTotal = current.movedStacks() + Math.max(0, movedStacks);
             // A push has more to do while it still holds matching items; a pull, while it still has
             // somewhere to put strays. Either way it stops when the group runs out.

@@ -1,11 +1,12 @@
 package com.latchandlabel.client.dump;
 
 import com.latchandlabel.client.McCompat;
+import com.latchandlabel.client.transfer.SilentContainer;
 import com.latchandlabel.client.LatchLabelClientState;
+import com.latchandlabel.client.find.ContainerObserver;
 import com.latchandlabel.client.model.ChestKey;
 import com.latchandlabel.client.ui.ContainerTagButtonManager;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.network.chat.Component;
@@ -24,13 +25,17 @@ import java.util.Set;
 
 public final class DumpService {
 
+    private static final int OPEN_TIMEOUT_TICKS = 20;
+
     private record DumpTarget(ChestKey key, String categoryId) {}
 
     private static final Deque<DumpTarget> dumpQueue = new ArrayDeque<>();
     private static boolean active = false;
     private static boolean autoCloseNext = false;
-    private static boolean awaitingScreen = false;
+    private static boolean awaiting = false;
     private static int cooldownTicks = 0;
+    private static int openTimeoutTicks = 0;
+    private static long openRequestedMs = 0L;
     private static int containersVisited = 0;
     private static DumpTarget currentTarget = null;
 
@@ -55,13 +60,7 @@ public final class DumpService {
         Map<ChestKey, String> allTags = LatchLabelClientState.tagStore().snapshotTags();
         Player player = client.player;
 
-        dumpQueue.clear();
-        active = false;
-        autoCloseNext = false;
-        awaitingScreen = false;
-        cooldownTicks = 0;
-        containersVisited = 0;
-        currentTarget = null;
+        stop(client);
 
         // Filter and sort by distance
         allTags.entrySet().stream()
@@ -89,16 +88,13 @@ public final class DumpService {
             return;
         }
         if (client.player == null || client.level == null) {
-            stop();
+            stop(client);
             return;
         }
 
         if (autoCloseNext) {
-            if (McCompat.getScreen(client) instanceof AbstractContainerScreen<?>) {
-                client.player.closeContainer();
-            }
+            SilentContainer.close(client);
             autoCloseNext = false;
-            awaitingScreen = false;
             currentTarget = null;
             cooldownTicks = 2;
             return;
@@ -109,20 +105,25 @@ public final class DumpService {
             return;
         }
 
-        // If a screen just opened after we interacted
-        if (awaitingScreen && McCompat.getScreen(client) instanceof AbstractContainerScreen<?> handledScreen) {
-            int moved = ContainerTagButtonManager.moveMatchingFromPlayerToStorage(
-                    client, handledScreen.getMenu(), currentTarget.categoryId());
-            if (moved > 0) {
-                containersVisited++;
+        // Waiting on a container we interacted with: move once its contents arrive, or give up.
+        if (awaiting) {
+            if (SilentContainer.isOpen(client) && ContainerObserver.lastContentsSyncMs() > openRequestedMs) {
+                int moved = ContainerTagButtonManager.moveMatchingFromPlayerToStorage(
+                        client, client.player.containerMenu, currentTarget.categoryId());
+                if (moved > 0) {
+                    containersVisited++;
+                }
+                autoCloseNext = true;
+                awaiting = false;
+            } else if (--openTimeoutTicks <= 0) {
+                autoCloseNext = true;
+                awaiting = false;
             }
-            autoCloseNext = true;
-            awaitingScreen = false;
             return;
         }
 
-        // Don't process while a screen is open
-        if (McCompat.getScreen(client) != null) {
+        // Don't process while a screen is open, or another bot holds a container
+        if (McCompat.getScreen(client) != null || SilentContainer.target() != null) {
             return;
         }
 
@@ -130,7 +131,7 @@ public final class DumpService {
             if (client.player != null) {
                 client.player.sendOverlayMessage(Component.translatable("latchlabel.dump.done", containersVisited));
             }
-            stop();
+            stop(client);
             return;
         }
 
@@ -175,7 +176,7 @@ public final class DumpService {
                 if (client.player != null) {
                     client.player.sendOverlayMessage(Component.translatable("latchlabel.dump.done", containersVisited));
                 }
-                stop();
+                stop(client);
                 return;
             }
             openContainer(client, next);
@@ -191,16 +192,20 @@ public final class DumpService {
                 pos,
                 false
         );
+        SilentContainer.expect(client, target.key());
+        openRequestedMs = System.currentTimeMillis();
+        openTimeoutTicks = OPEN_TIMEOUT_TICKS;
         client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, hitResult);
-        awaitingScreen = true;
+        awaiting = true;
         cooldownTicks = 2;
     }
 
-    private static void stop() {
+    private static void stop(Minecraft client) {
+        SilentContainer.close(client);
         active = false;
         dumpQueue.clear();
         autoCloseNext = false;
-        awaitingScreen = false;
+        awaiting = false;
         cooldownTicks = 0;
         containersVisited = 0;
         currentTarget = null;
