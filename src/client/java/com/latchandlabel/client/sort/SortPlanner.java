@@ -114,9 +114,9 @@ public final class SortPlanner {
     }
 
     /**
-     * Fast realizer: pull every chest's surplus into the inventory (as much as fits), then deposit
-     * every chest's deficits, repeatedly. One open per chest per pass. Returns null when a full
-     * round moves nothing — the buffer filled with items whose destination chests are still full.
+     * Fast realizer: walk the chests, and at each one deposit what it wants, pull its surplus, then
+     * deposit again into the slots just freed, repeatedly. One open per chest per pass. Returns null
+     * when a full round moves nothing — the buffer filled with items whose destination chests are still full.
      */
     private static Ops realizeFast(List<ChestSnapshot> chests, Map<Integer, Map<String, Integer>> target,
                                    Map<String, Variant> variants, Map<String, Integer> inventoryExtra,
@@ -125,8 +125,12 @@ public final class SortPlanner {
         Map<String, Integer> inv = new HashMap<>(inventoryExtra);
         Ops ops = new Ops();
         for (int steps = 0; steps <= MAX_STEPS; steps++) {
-            boolean progress = pullPass(chests, target, variants, bag, inv, ops, invCapSlots);
-            progress |= depositPass(chests, target, variants, bag, inv, ops, depositOrder);
+            boolean progress = false;
+            for (int c = 0; c < chests.size(); c++) {
+                progress |= deposit(c, chests, target, variants, bag, inv, ops, depositOrder);
+                progress |= pull(c, target, variants, bag, inv, ops, invCapSlots);
+                progress |= deposit(c, chests, target, variants, bag, inv, ops, depositOrder);
+            }
             if (inv.isEmpty() && allSettled(bag, target)) {
                 return ops;
             }
@@ -150,8 +154,13 @@ public final class SortPlanner {
         Map<String, Integer> inv = new HashMap<>(inventoryExtra);
         Ops ops = new Ops();
         for (int steps = 0; steps <= MAX_STEPS; steps++) {
-            boolean progress = depositPass(chests, target, variants, bag, inv, ops, depositOrder);
-            progress |= pullPass(chests, target, variants, bag, inv, ops, invCapSlots - 1);
+            boolean progress = false;
+            for (int c = 0; c < chests.size(); c++) {
+                progress |= deposit(c, chests, target, variants, bag, inv, ops, depositOrder);
+            }
+            for (int c = 0; c < chests.size(); c++) {
+                progress |= pull(c, target, variants, bag, inv, ops, invCapSlots - 1);
+            }
             if (inv.isEmpty() && allSettled(bag, target)) {
                 return ops;
             }
@@ -162,52 +171,48 @@ public final class SortPlanner {
         return null;
     }
 
-    /** Deposits, into every chest, whatever the inventory holds that the chest's target wants. */
-    private static boolean depositPass(List<ChestSnapshot> chests, Map<Integer, Map<String, Integer>> target,
-                                       Map<String, Variant> variants, List<Map<String, Integer>> bag,
-                                       Map<String, Integer> inv, Ops ops, List<String> depositOrder) {
+    /** Deposits, into chest {@code c}, whatever the inventory holds that its target wants. */
+    private static boolean deposit(int c, List<ChestSnapshot> chests, Map<Integer, Map<String, Integer>> target,
+                                   Map<String, Variant> variants, List<Map<String, Integer>> bag,
+                                   Map<String, Integer> inv, Ops ops, List<String> depositOrder) {
         boolean progress = false;
-        for (int c = 0; c < chests.size(); c++) {
-            Map<String, Integer> tgt = target.getOrDefault(c, Map.of());
-            Map<String, Integer> cc = bag.get(c);
-            int cap = chests.get(c).capacitySlots();
-            for (String v : depositOrder) {
-                int deficit = tgt.getOrDefault(v, 0) - cc.getOrDefault(v, 0);
-                if (deficit <= 0) {
-                    continue;
-                }
-                int take = Math.min(Math.min(deficit, inv.getOrDefault(v, 0)), roomFor(v, cc, cap, variants));
-                if (take > 0) {
-                    ops.add(c, new Move(v, take, false));
-                    debit(inv, v, take);
-                    cc.merge(v, take, Integer::sum);
-                    progress = true;
-                }
+        Map<String, Integer> tgt = target.getOrDefault(c, Map.of());
+        Map<String, Integer> cc = bag.get(c);
+        int cap = chests.get(c).capacitySlots();
+        for (String v : depositOrder) {
+            int deficit = tgt.getOrDefault(v, 0) - cc.getOrDefault(v, 0);
+            if (deficit <= 0) {
+                continue;
+            }
+            int take = Math.min(Math.min(deficit, inv.getOrDefault(v, 0)), roomFor(v, cc, cap, variants));
+            if (take > 0) {
+                ops.add(c, new Move(v, take, false));
+                debit(inv, v, take);
+                cc.merge(v, take, Integer::sum);
+                progress = true;
             }
         }
         return progress;
     }
 
-    /** Pulls every chest's over-target items into the inventory, up to {@code invCapSlots} slots. */
-    private static boolean pullPass(List<ChestSnapshot> chests, Map<Integer, Map<String, Integer>> target,
-                                    Map<String, Variant> variants, List<Map<String, Integer>> bag,
-                                    Map<String, Integer> inv, Ops ops, int invCapSlots) {
+    /** Pulls chest {@code c}'s over-target items into the inventory, up to {@code invCapSlots} slots. */
+    private static boolean pull(int c, Map<Integer, Map<String, Integer>> target,
+                                Map<String, Variant> variants, List<Map<String, Integer>> bag,
+                                Map<String, Integer> inv, Ops ops, int invCapSlots) {
         boolean progress = false;
-        for (int c = 0; c < chests.size(); c++) {
-            Map<String, Integer> tgt = target.getOrDefault(c, Map.of());
-            Map<String, Integer> cc = bag.get(c);
-            for (Map.Entry<String, Integer> e : new ArrayList<>(cc.entrySet())) {
-                int excess = e.getValue() - tgt.getOrDefault(e.getKey(), 0);
-                if (excess <= 0) {
-                    continue;
-                }
-                int take = Math.min(excess, roomFor(e.getKey(), inv, invCapSlots, variants));
-                if (take > 0) {
-                    ops.add(c, new Move(e.getKey(), take, true));
-                    debit(cc, e.getKey(), take);
-                    inv.merge(e.getKey(), take, Integer::sum);
-                    progress = true;
-                }
+        Map<String, Integer> tgt = target.getOrDefault(c, Map.of());
+        Map<String, Integer> cc = bag.get(c);
+        for (Map.Entry<String, Integer> e : new ArrayList<>(cc.entrySet())) {
+            int excess = e.getValue() - tgt.getOrDefault(e.getKey(), 0);
+            if (excess <= 0) {
+                continue;
+            }
+            int take = Math.min(excess, roomFor(e.getKey(), inv, invCapSlots, variants));
+            if (take > 0) {
+                ops.add(c, new Move(e.getKey(), take, true));
+                debit(cc, e.getKey(), take);
+                inv.merge(e.getKey(), take, Integer::sum);
+                progress = true;
             }
         }
         return progress;
